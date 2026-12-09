@@ -17,8 +17,35 @@ from support import (MODEL, SYSTEM_PROMPT, call_local, execute_tool, mcp_client,
 MAX_TOOL_CALLS = 8  # Larkspur's own build capped the loop here; then a human takes over.
 
 TONE_ADDENDUM = ""                       # ✏️ Build 4, step 4.1, intelligence goal
-EXTRA_TOOLS: List[Dict[str, Any]] = []   # ✏️ Build 2, step 2.1: schemas for the tools you add
-LOCAL_TOOLS: Dict[str, Any] = {}         # ✏️ Build 2, step 2.1: the functions behind them
+EXTRA_TOOLS: List[Dict[str, Any]] = [   # ✏️ Build 2, step 2.1: schemas for the tools you add
+    {
+        "name": "next_available_day",
+        "description": (
+            "Answer 'what is the first day I can actually fly?'. Returns the earliest date "
+            "(YYYY-MM-DD) on which a route has an open seat in a cabin, searching from a "
+            "given date. Use it whenever the customer asks about the first or next day they "
+            "can travel, or wants a date rather than a list of flights, and call it directly "
+            "with the disrupted segment's origin, dest and date from lookup_booking; no "
+            "search_alternatives call is needed first. Also use it when search_alternatives "
+            "comes back empty. Read-only: it reports a date, it does not hold or book "
+            "anything. Returns null when no date has a seat; then escalate_to_human rather "
+            "than guessing."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "origin": {"type": "string", "description": "3-letter IATA code of the departure airport of the disrupted segment, e.g. 'DEN'."},
+                "dest": {"type": "string", "description": "3-letter IATA code of the arrival airport of the disrupted segment, e.g. 'AUS'."},
+                "date": {"type": "string", "description": "Date to start searching from, 'YYYY-MM-DD' (the disrupted flight's date from lookup_booking)."},
+                "cabin": {"type": "string", "description": "Optional. Cabin code to search; defaults to 'Y' (economy)."},
+            },
+            "required": ["origin", "dest", "date"],
+        },
+    },
+]
+LOCAL_TOOLS: Dict[str, Any] = {          # ✏️ Build 2, step 2.1: the functions behind them
+    "next_available_day": next_available_day,
+}
 
 
 def text_of(response) -> str:
