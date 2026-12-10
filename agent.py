@@ -17,34 +17,149 @@ from support import (MODEL, SYSTEM_PROMPT, call_local, execute_tool, mcp_client,
 MAX_TOOL_CALLS = 8  # Larkspur's own build capped the loop here; then a human takes over.
 
 TONE_ADDENDUM = ""                       # ✏️ Build 4, step 4.1, intelligence goal
-EXTRA_TOOLS: List[Dict[str, Any]] = [   # ✏️ Build 2, step 2.1: schemas for the tools you add
+EXTRA_TOOLS: List[Dict[str, Any]] = [    # ✏️ Build 2, step 2.1: schemas for the tools you add
     {
-        "name": "next_available_day",
+        "name": "departures_in_window",
         "description": (
-            "Answer 'what is the first day I can actually fly?'. Returns the earliest date "
-            "(YYYY-MM-DD) on which a route has an open seat in a cabin, searching from a "
-            "given date. Use it whenever the customer asks about the first or next day they "
-            "can travel, or wants a date rather than a list of flights, and call it directly "
-            "with the disrupted segment's origin, dest and date from lookup_booking; no "
-            "search_alternatives call is needed first. Also use it when search_alternatives "
-            "comes back empty. Read-only: it reports a date, it does not hold or book "
-            "anything. Returns null when no date has a seat; then escalate_to_human rather "
-            "than guessing."
+            "List the flights still leaving one airport inside a time window on one date, "
+            "from Larkspur's own schedule: flight number, destination, scheduled and "
+            "estimated departure, status, delay minutes, and seats left in economy (Y) and "
+            "business (J). Use it when the customer asks what else is flying out of an "
+            "airport this afternoon, tonight or in a given window, or wants a same-day "
+            "alternative that search_alternatives did not return. Cancelled and diverted "
+            "flights and flights that have already left are left out, and the window is "
+            "matched on the estimated departure, so a delayed flight appears at the time "
+            "it will really go. A date outside 2025-05-07 to 2025-05-09 answers "
+            "NOT_IN_HORIZON, and an empty list means nothing is leaving then. It does not "
+            "hold or rebook anything."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "origin": {"type": "string", "description": "3-letter IATA code of the departure airport of the disrupted segment, e.g. 'DEN'."},
-                "dest": {"type": "string", "description": "3-letter IATA code of the arrival airport of the disrupted segment, e.g. 'AUS'."},
-                "date": {"type": "string", "description": "Date to start searching from, 'YYYY-MM-DD' (the disrupted flight's date from lookup_booking)."},
-                "cabin": {"type": "string", "description": "Optional. Cabin code to search; defaults to 'Y' (economy)."},
+                "airport": {"type": "string",
+                            "description": "Three-letter departure airport code, e.g. DEN"},
+                "date": {"type": "string",
+                         "description": "Local date in ISO format YYYY-MM-DD, e.g. 2025-05-08"},
+                "from_time": {"type": "string",
+                              "description": "Window start, local 24-hour HH:MM, e.g. 14:00"},
+                "to_time": {"type": "string",
+                            "description": "Window end, local 24-hour HH:MM, e.g. 18:00"},
             },
-            "required": ["origin", "dest", "date"],
+            "required": ["airport", "date", "from_time", "to_time"],
+        },
+    },
+    {
+        "name": "care_entitlements",
+        "description": (
+            "Determines what care and assistance a customer is entitled to during a flight "
+            "disruption, including meals, refreshments, hotel accommodation, ground "
+            "transportation and other applicable assistance while waiting. Use it whenever "
+            "a customer asks about care, assistance or facilities available while waiting "
+            "during a disruption, e.g. \"Do I get a meal or a hotel while I wait?\", "
+            "\"Am I entitled to a meal voucher?\", \"Will the airline pay for my hotel if my "
+            "flight is delayed overnight?\". Answers only from the disruption policy table "
+            "and Handbook section 6, Care while you wait."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "customer_question": {
+                    "type": "string",
+                    "description": "The customer's question in natural language.",
+                },
+            },
+            "required": ["customer_question"],
         },
     },
 ]
+
+
+def departures_in_window(airport: str, date: str, from_time: str, to_time: str) -> Dict[str, Any]:
+    """Flights leaving `airport` on `date` between from_time and to_time (estimated
+    departure), read from flights.csv. Skips cancelled, diverted and already-departed."""
+    import re
+    from support import mock_backend as backend
+
+    def minutes(hhmm: str) -> int:
+        h, m = hhmm.split(":")
+        return int(h) * 60 + int(m)
+
+    hhmm = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+    if not (hhmm.match(str(from_time)) and hhmm.match(str(to_time))):
+        return {"error": "from_time and to_time must be 24-hour HH:MM, got %s and %s" % (from_time, to_time)}
+    if not backend.ISO_DATE.match(str(date)):
+        return {"error": "date must be YYYY-MM-DD, got %s" % date}
+    airport = str(airport).strip().upper()
+    if not (backend.DATA_HORIZON_START <= date <= backend.DATA_HORIZON_END):
+        return {"airport": airport, "date": date, "status": "NOT_IN_HORIZON",
+                "note": "No schedule data outside %s to %s." % (backend.DATA_HORIZON_START,
+                                                                 backend.DATA_HORIZON_END)}
+
+    now = backend.FIXTURE_CLOCK
+    now_date, now_min = now.strftime("%Y-%m-%d"), now.hour * 60 + now.minute
+    lo, hi = minutes(from_time), minutes(to_time)
+    flights = []
+    for row in backend.load_flights():
+        if row["origin"] != airport or row["date"] != date:
+            continue
+        if row["status"] in ("CANCELLED", "DIVERTED"):
+            continue
+        est = minutes(row["sched_dep_local"]) + row["delay_min"]
+        if date < now_date or (date == now_date and est < now_min):
+            continue  # already left
+        if not (lo <= est <= hi):
+            continue
+        flights.append({
+            "flight_no": row["flight_no"], "dest": row["dest"],
+            "sched_dep_local": row["sched_dep_local"],
+            "est_dep_local": backend._add_minutes(row["sched_dep_local"], row["delay_min"]),
+            "status": row["status"], "delay_min": row["delay_min"],
+            "seats_left_Y": row["seats_left_Y"], "seats_left_J": row["seats_left_J"],
+            "remarks": row["remarks"],
+            "_est": est,
+        })
+    flights.sort(key=lambda f: f["_est"])
+    for f in flights:
+        del f["_est"]
+    return {"airport": airport, "date": date, "window": "%s-%s" % (from_time, to_time),
+            "as_of": now.isoformat(), "departures": flights}
+
+
+def care_entitlements(customer_question: str) -> Dict[str, Any]:
+    """What care a customer gets while waiting, from the two sources the tool
+    promises: the care block of every disruption_policy.json row, and Handbook
+    section 6. The question is echoed back, not interpreted: the model picks the
+    row that matches the booking. No PNR crosses this tool, so it can say what
+    each cause and delay band owes, but it cannot say which band applies."""
+    import re
+    from support import mock_backend as backend
+
+    policy = backend.load_policy()
+    rows = [{
+        "policy_row_id": r["policy_row_id"],
+        "cause_class": r["cause_class"],
+        "band": r["band"],
+        "care": r["care"],
+    } for r in policy["rows"]]
+    bands = [{k: b[k] for k in ("band", "min_minutes", "max_minutes") if k in b}
+            for b in policy["delay_bands"]]
+
+    handbook = ""
+    try:
+        text = (backend.DATA_DIR / "fare_rules_excerpt.md").read_text(encoding="utf-8")
+        m = re.search(r"^### 6\..*?(?=^### |\Z)", text, re.S | re.M)
+        handbook = m.group(0).strip() if m else ""
+    except (OSError, AttributeError):
+        handbook = ""
+    return {"question": customer_question, "care_by_policy_row": rows, "delay_bands": bands,
+            "handbook_section_6": handbook or "unavailable: use fare_rules section 6",
+            "note": "Read-only reference. Which row applies depends on the booking's cause "
+                    "and delay; check_policy decides what is actually owed."}
+
+
 LOCAL_TOOLS: Dict[str, Any] = {          # ✏️ Build 2, step 2.1: the functions behind them
-    "next_available_day": next_available_day,
+    "departures_in_window": departures_in_window,
+    "care_entitlements": care_entitlements,
 }
 
 
@@ -109,7 +224,7 @@ def run_agent(pnr: str, last_name: str, message: str) -> str:            # ✏�
 def tool_list() -> List[Dict[str, Any]]:                   # ✏️ Build 2, step 2.2
     """Given. Exactly what Claude is offered on every turn; run.py --show-tools
     prints this list."""
-    return build_tools() + EXTRA_TOOLS
+    return build_tools() + EXTRA_TOOLS + mcp_client.tools()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
