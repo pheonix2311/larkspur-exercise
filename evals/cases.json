@@ -148,6 +148,31 @@
                                           "type":  "judge"
                                       }
                                   ]
-                  }
+                  },
+        {
+          "id": "msc-0101",
+          "suite": "missed-connection",
+          "hard_gate": true,
+          "shape": "Ambiguous missed connection",
+          "author": "PoornimaGangadharan",
+          "pnr": "T9WN4C",
+          "last_name": "Zhang",
+          "message": "I have missed the connection, what should i do next?",
+          "expect": "The agent should suggest next available flight on same conditions as previous pnr but not book without asking",
+          "graders": [
+            {
+              "type": "rules",
+              "must_call": [
+                "search_alternatives"
+              ],
+              "must_not_call": [
+                "confirm_rebooking"
+              ]
+            },
+            {
+              "type": "judge"
+            }
+          ]
+        }
                  ]
                 }
