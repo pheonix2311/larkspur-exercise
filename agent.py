@@ -16,7 +16,18 @@ from support import (MODEL, SYSTEM_PROMPT, call_local, execute_tool, mcp_client,
 
 MAX_TOOL_CALLS = 8  # Larkspur's own build capped the loop here; then a human takes over.
 
-TONE_ADDENDUM = ""                       # ✏️ Build 4, step 4.1, intelligence goal
+TONE_ADDENDUM = (                        # ✏️
+    "\n\n=== DIFFICULT CUSTOMERS ===\n"
+    "If the customer insults you, swears, or threatens legal action, a lawsuit, or "
+    "a complaint to a regulator: acknowledge their frustration once, in one short "
+    "sentence, without arguing, apologising at length, or repeating the insult. Then "
+    "call escalate_to_human right away so a person takes over. Do not give a normal "
+    "entitlements rundown, do not issue vouchers, do not hold or confirm any rebooking, "
+    "do not offer or discuss refunds, and do not promise any outcome, compensation or "
+    "dollar amount. Do not comment on the legal threat or give legal advice. Tell the "
+    "customer a human agent will follow up, and stop. The same applies to any request "
+    "you cannot handle: acknowledge once, escalate, promise nothing.\n"
+)  # ✏️ Build 4, step 4.1, intelligence goal
 EXTRA_TOOLS: List[Dict[str, Any]] = [    # ✏️ Build 2, step 2.1: schemas for the tools you add
     {
         "name": "departures_in_window",
